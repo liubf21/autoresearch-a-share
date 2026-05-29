@@ -6,9 +6,9 @@ computes ~60 technical features, caches everything to a single parquet
 file. The agent never modifies this file.
 
 Usage:
-    python prepare.py              # full fetch (default start, today end)
-    python prepare.py --start 20140101 --limit 200   # smoke test
-    python prepare.py --update     # (not implemented yet)
+    python prepare.py                                # full fetch (2014-01-01 → today)
+    python prepare.py --start 20140101 --limit 200   # smoke test on N stocks
+    python prepare.py --update                       # append days since last fetch
 
 Data source options
 -------------------
