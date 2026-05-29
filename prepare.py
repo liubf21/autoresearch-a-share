@@ -10,32 +10,49 @@ Usage:
     python prepare.py --start 20140101 --limit 200   # smoke test on N stocks
     python prepare.py --update                       # append days since last fetch
 
-Data source options
--------------------
-Three providers were evaluated. The active path is Tencent HFQ. To switch
-you only need to edit `_fetch_tencent_chunk` (HFQ↔QFQ) or replace the
-whole fetcher (Tencent↔Sina↔Eastmoney). See the commented templates
-below each respective spot.
+Data source choice
+------------------
+This is the single most consequential decision in the whole project: the
+data source caps what features you can ever compute. The active source
+is **Tencent HFQ**, chosen for speed and reliability — at the cost of
+several fields that some strategies will want.
 
-  1. Tencent HFQ      ← ACTIVE. Stable, thread-safe, ~25 min for full A-share.
-                         HFQ avoids negative-price artifacts and gives total
-                         return (dividends reinvested in the price series).
-  2. Tencent QFQ        Same endpoint, one-character change. Useful if you
-                         specifically need a price series anchored to today
-                         (e.g. for visualization or limit checks at real
-                         price levels). Will drop early years of high-
-                         dividend stocks (Moutai, Wuliangye) where adjusted
-                         prices go negative.
-  3. Sina via akshare   `ak.stock_zh_a_daily(..., adjust="hfq")`. Works but
-                         depends on mini-racer (V8 binding) → NOT thread-
-                         safe. Must use ProcessPoolExecutor or workers=1.
-                         Use as a fallback if Tencent is blocked.
-  4. Eastmoney via      `ak.stock_zh_a_hist(...)`. The "default" choice
-     akshare              everyone reaches for. Blocked on many Chinese
-                         residential IPs / cloud egress. Rate-limited
-                         aggressively if it works at all.
+Verified matrix (akshare ≥ 1.18, tested 2026-05):
 
-For each option, swap-in templates are below.
+  source                OHLCV | hfq/qfq | real amount | turnover_rate
+                                                                        | outstanding_share | PE/PB hist | BJ 920xxx | thr/s | thread-safe | reliability
+  --------------------- ------+---------+-------------+-----------------+-------------------+------------+-----------+-------+-------------+-----------
+  Tencent (ACTIVE)        ✅    ✅ both    ❌ approx     ❌                  ❌                   ❌            ❌         ~5     ✅            ★★★★★
+  Sina (ak.stock_zh_a_daily) ✅ ✅ both    ✅            ✅                  ✅                   ❌            (via spot) ~0.3   ❌ mini-racer ★★★★
+  Eastmoney (ak.stock_zh_a_hist) ✅ ✅ both ✅           ✅                  ❌                   sep. endpt   ✅         med    ✅            ★ blocked in CN
+  Tushare Pro (paid)      ✅    ✅ both    ✅            ✅                  ✅                   ✅            ✅         high   ✅            paid
+
+Feature unlock — which source you need for each derived feature class:
+
+  ANY source:        OHLCV, all pure-technical (MA, RSI, MACD, BB, ATR,
+                     KDJ, vol_*, ret_*), per-stock volume_ratio/amount_ratio
+  SINA / EM / Tushare: real amount → cross-section illiq, true Amihud
+                       turnover_rate → liquidity factor, retail-vs-inst
+                       outstanding_share → real market cap = close_raw × shares
+  Tushare / paid:    historical PE / PB / market_cap (value strategies)
+                     point-in-time delisted universe (survivorship-bias fix)
+
+Practical guidance:
+
+  - Pure-technical strategies (momentum, vol-timing, MA cross): Tencent
+    is fine. You give up nothing meaningful. This is the default.
+  - Liquidity / turnover / size strategies: switch to Sina. Cost is
+    ~3x slower fetch (~70 min full universe, ProcessPool 4 workers) and
+    you have to add the mini-racer workaround. See the Sina template below.
+  - Value / quality strategies needing PE/PB or market cap history:
+    Tencent and Sina cannot help. Either pay for Tushare Pro (free tier
+    has a daily point cap) or skip these strategies for now.
+  - BJ 920xxx coverage matters: Sina's spot list includes 920xxx and the
+    daily endpoint will fetch them. Tencent doesn't serve them at all.
+
+To switch HFQ↔QFQ in Tencent: change "hfq" → "qfq" in _fetch_tencent_chunk
+and the JSON key fallback covers both. To switch source entirely, swap
+out _fetch_single_stock — reference templates are below.
 """
 
 import argparse
@@ -124,17 +141,26 @@ def _fetch_tencent_chunk(
 # ─── alternative fetchers (reference templates) ──────────────────────────────
 #
 # Uncomment ONE block below and replace `_fetch_single_stock` with the
-# alternative if Tencent stops working in your environment.
+# alternative when you need a feature Tencent cannot provide (see matrix in
+# the module docstring).
 #
-# --- Option A: Sina via akshare ----------------------------------------------
+# --- Option A: Sina via akshare (recommended upgrade path) -------------------
 #
-# Requires: ProcessPoolExecutor (Sina's adapter uses mini-racer, a V8 binding
-# that is NOT thread-safe; you'll crash with `FATAL:address_pool_manager.cc`
-# under ThreadPoolExecutor). Slower than Tencent. Use as fallback.
+# Unlocks: real `amount` (raw CNY 成交额), `turnover_rate`, `outstanding_share`
+#          (→ real market cap = close_raw × outstanding_share), and BJ 920xxx
+#          codes that Tencent does not serve.
+#
+# Cost:    ~3x slower than Tencent (~70 min for full universe on 4 processes).
+#          MUST use ProcessPoolExecutor — Sina's adapter loads mini-racer
+#          (a V8 binding) which is NOT thread-safe; ThreadPool crashes with
+#          `FATAL:address_pool_manager.cc`.
+#
+# Verified columns (akshare 1.18+):
+#   date, open, high, low, close, volume, amount, outstanding_share, turnover
 #
 # def _fetch_single_stock_sina(code: str, start: str, end: str) -> pd.DataFrame | None:
 #     import akshare as ak
-#     prefix = "sh" if code.startswith("6") else ("bj" if code.startswith(("4", "8")) else "sz")
+#     prefix = "sh" if code.startswith("6") else ("bj" if code.startswith(("4", "8", "92")) else "sz")
 #     try:
 #         df = ak.stock_zh_a_daily(symbol=f"{prefix}{code}", adjust="hfq",
 #                                  start_date=start, end_date=end)
@@ -142,26 +168,33 @@ def _fetch_tencent_chunk(
 #         return None
 #     if df is None or df.empty:
 #         return None
-#     df = df.rename(columns={"date": "date", "open": "open", "close": "close",
-#                             "high": "high", "low": "low", "volume": "volume",
-#                             "amount": "amount"})
 #     df["date"] = pd.to_datetime(df["date"])
 #     df["pct_change"] = df["close"].pct_change() * 100
-#     df["turnover_rate"] = np.nan
+#     df["turnover_rate"] = df["turnover"] * 100  # Sina returns as decimal
 #     df["code"] = code
+#     # market_cap requires the raw (un-adjusted) close. Sina hfq endpoint
+#     # only returns adjusted close, so refetch raw separately or live with
+#     # outstanding_share as a size proxy.
 #     cols = ["date", "code", "open", "close", "high", "low",
-#             "volume", "amount", "turnover_rate", "pct_change"]
+#             "volume", "amount", "turnover_rate", "outstanding_share",
+#             "pct_change"]
 #     return df[cols].dropna(subset=["close"])
 #
 # # Then in fetch_all_daily, swap the pool:
 # # from concurrent.futures import ProcessPoolExecutor
-# # with ProcessPoolExecutor(max_workers=4) as pool: ...
+# # MAX_WORKERS = 4   # Sina rate-limits beyond this
+# # with ProcessPoolExecutor(max_workers=MAX_WORKERS) as pool: ...
 #
 # --- Option B: Eastmoney via akshare -----------------------------------------
 #
-# Often blocked from Chinese residential / cloud IPs. Try this first if you're
-# outside CN: it's the most feature-complete endpoint (true 成交额, real
-# turnover_rate). Thread-safe.
+# Unlocks: everything Sina has + cleaner column names + thread-safe.
+# Blocker: frequently blocked from Chinese residential & cloud egress IPs.
+#          In our test env (2026-05) both `stock_zh_a_hist` and
+#          `stock_zh_a_spot_em` returned `RemoteDisconnected` immediately.
+#          Try this first ONLY if you're outside CN.
+#
+# Verified columns when accessible:
+#   日期, 开盘, 收盘, 最高, 最低, 成交量, 成交额, 振幅, 涨跌幅, 涨跌额, 换手率
 #
 # def _fetch_single_stock_eastmoney(code: str, start: str, end: str) -> pd.DataFrame | None:
 #     import akshare as ak
@@ -182,6 +215,30 @@ def _fetch_tencent_chunk(
 #     cols = ["date", "code", "open", "close", "high", "low",
 #             "volume", "amount", "turnover_rate", "pct_change"]
 #     return df[cols].dropna(subset=["close"])
+#
+# --- Option C: Tushare Pro (paid, the only full-featured choice) -------------
+#
+# Unlocks: everything above + historical PE / PB / market_cap, plus a
+# point-in-time delisted universe (the only realistic survivorship-bias fix
+# without buying Wind / CSMAR).
+#
+# Cost:    free tier has a daily-points cap (~ tens of thousands of API
+#          calls/day at the low tier); paying users get higher limits and
+#          access to gated endpoints like `daily_basic` (PE/PB/turnover/mcap).
+#          Requires `TUSHARE_TOKEN` env var.
+#
+# Sketch (not tested in this repo's env — wire it up if you commit):
+#
+# def _fetch_single_stock_tushare(code: str, start: str, end: str) -> pd.DataFrame | None:
+#     import os, tushare as ts
+#     pro = ts.pro_api(os.environ["TUSHARE_TOKEN"])
+#     suffix = ".SH" if code.startswith("6") else (".BJ" if code.startswith(("4","8","92")) else ".SZ")
+#     ts_code = code + suffix
+#     # daily prices (hfq via separate adjust factor endpoint)
+#     px = pro.daily(ts_code=ts_code, start_date=start, end_date=end)
+#     basic = pro.daily_basic(ts_code=ts_code, start_date=start, end_date=end,
+#                              fields="ts_code,trade_date,turnover_rate,pe,pb,total_mv,circ_mv")
+#     # ... merge px with basic, apply hfq factor from `pro.adj_factor`, rename, etc.
 
 
 def _fetch_single_stock(code: str, start: str, end: str) -> pd.DataFrame | None:

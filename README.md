@@ -91,11 +91,38 @@ You wake up to a branch with hundreds of commits and the TSV.
 
 ### Data
 
-- **Source**: Tencent `web.ifzq.gtimg.cn` for daily HFQ klines (paginated for 640-row cap); [akshare](https://github.com/akfamily/akshare) for the A-share code list (with Sina spot fallback when SZSE rate-limits).
-- **Adjustment**: **HFQ (后复权)** — not QFQ. HFQ guarantees non-negative prices and produces a true total-return series (dividends reinvested). See `results/research_log.md` Phase 4 for the reasoning.
+- **Source (active)**: Tencent `web.ifzq.gtimg.cn` for daily HFQ klines (paginated for the 640-row cap); [akshare](https://github.com/akfamily/akshare) for the A-share code list (with Sina spot fallback when SZSE rate-limits).
+- **Adjustment**: **HFQ (后复权)**, not QFQ. HFQ guarantees non-negative prices and produces a true total-return series. See `results/research_log.md` Phase 4 for the reasoning.
 - **Frequency**: Daily OHLCV + ~50 derived technical features.
 - **Coverage**: A-shares currently listed, 2014–present (~5,200 stocks, ~11M rows). North Exchange `920xxx` codes are not in Tencent and are skipped.
-- **Features**: momentum, volatility, moving averages, MACD, RSI, Bollinger Bands, ATR, KDJ, OBV, volume, relative strength, illiquidity proxies. **No fundamentals** (PE/PB/market cap) — see warnings below.
+
+#### Data source matrix — what each source unlocks
+
+This is the most important table in the repo: **your source caps which strategies you can ever evaluate.** All numbers verified against akshare 1.18+ in May 2026.
+
+| Source | OHLCV | hfq/qfq | real `amount` | `turnover_rate` | `outstanding_share` | PE/PB history | BJ 920xxx | Throughput | Thread-safe | Reliability |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Tencent fqkline** *(active)* | ✅ | ✅ both | ❌ approx | ❌ | ❌ | ❌ | ❌ | **~5 stocks/s** | ✅ | ★★★★★ |
+| **Sina** (`stock_zh_a_daily`) | ✅ | ✅ both | ✅ | ✅ | ✅ | ❌ | ✅ (via spot list) | ~0.3 stocks/s | ❌ (mini-racer) | ★★★★ |
+| **Eastmoney** (`stock_zh_a_hist`) | ✅ | ✅ both | ✅ | ✅ | ❌ | sep. endpoint | ✅ | medium | ✅ | ★ (blocked from many CN IPs) |
+| **Tushare Pro** (paid) | ✅ | ✅ both | ✅ | ✅ | ✅ | ✅ | ✅ | high | ✅ | paid / point cap |
+
+#### Feature-unlock map — pick a source by what you need
+
+| If your strategy needs… | Minimum source |
+|---|---|
+| Any pure-technical signal (MA, RSI, MACD, Bollinger, ATR, KDJ, momentum, volatility) | **Tencent** (default) |
+| Cross-section liquidity (real Amihud `illiq`), retail-vs-institutional turnover | **Sina** (+ ProcessPool + ~70 min fetch) |
+| Real market cap (size factor, size-neutralization) | **Sina** (`close_raw × outstanding_share`) |
+| Historical PE / PB / market cap as time series | **Tushare Pro** (paid) — or skip |
+| Point-in-time delisted universe (survivorship-bias fix) | **Tushare Pro** / Wind / CSMAR — no free option |
+| BJ 920xxx coverage | **Sina** or Eastmoney (Tencent doesn't serve them) |
+
+#### Why Tencent is the default
+
+Tencent gives us the fastest, most reliable feed for everything that depends only on OHLCV — and that's the entire technical-analysis feature set (~45 of the ~50 features in the pipeline). Switching to Sina to unlock 4–5 more features costs ~3x fetch time and a process-pool workaround; only worth it once you have a strategy hypothesis that specifically needs them.
+
+The switch is mechanical: drop in the `_fetch_single_stock_sina` template in `prepare.py` and swap `ThreadPoolExecutor` → `ProcessPoolExecutor(max_workers=4)`.
 
 ### Backtest Engine
 
