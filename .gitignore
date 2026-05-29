@@ -9,3 +9,7 @@ uv.lock
 results/*
 !results/research_log.md
 !results/.gitkeep
+
+# Per-run agent scratchpad (TSV log of every experiment); see program.md
+results.tsv
+run.log

@@ -57,17 +57,27 @@ python backtest.py --split test
 
 ### Running the autonomous loop
 
-The agent driver is **not yet shipped in this repo**. The intended use is to
-point an external coding agent (Cursor, Claude Code, Codex CLI, your own
-harness over an API) at this directory with instructions like:
+**By design, there is no driver script.** The "agent" is whichever coding
+agent you spin up inside the repo — Claude Code, Cursor, Codex CLI, an
+SDK harness, etc. The entire orchestration lives in `program.md`, which
+the agent reads as its operating manual (setup → loop → logging → stop
+conditions). This mirrors the [karpathy/autoresearch](https://github.com/karpathy/autoresearch)
+design choice: keep the surface area minimal, put the loop in Markdown.
 
-> "Read `program.md`. Read `strategy.py`. Form a hypothesis, edit
-> `generate_signals()`, run `python backtest.py`, read
-> `results/comparison_train.json`, keep or revert. Every 5 iterations run
-> `--split val`. Stop after N iterations or when val stops improving."
+Start a session by opening a coding agent in this directory and saying
+something like:
 
-A reference `agent_loop.py` driver is planned. Until then, this is a
-faithful *manual* backtest+iteration framework.
+> "Have a look at `program.md` and let's kick off a new experiment. Do
+> the setup first."
+
+The agent will create an `autoresearch/<tag>` branch, read the in-scope
+files, verify the data is prepared, and then LOOP FOREVER until you
+manually stop it — committing each experiment, recording results to a
+local `results.tsv`, reverting failures, and checking val every 5
+iterations as a guardrail.
+
+A typical overnight session at ~1 min/backtest yields ~500 experiments.
+You wake up to a branch with hundreds of commits and the TSV.
 
 ## Project Structure
 
