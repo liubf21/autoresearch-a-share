@@ -41,11 +41,10 @@ def generate_signals(data) -> pd.Series:
       rsi_14, boll_pct_b, boll_width,
       atr_14, atr_pct, k, d, j,
       obv, obv_ma, obv_signal,
-      volume_ratio, amount_ratio, turnover_rate, turnover_diff, turnover_ma5,
+      volume_ratio, amount_ratio,
       vp_corr_10, high_low_spread, gap, intraday_mom,
       consec_up, consec_down, relative_strength, rs_5d, rs_20d,
-      mcap_proxy, mcap_rank, illiq, illiq_20d,
-      pe, pb, market_cap, name
+      illiq, illiq_20d, name
     """
     today = data.today()
     if today.empty:

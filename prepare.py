@@ -242,22 +242,28 @@ def _fetch_single_stock(code: str, start: str, end: str) -> pd.DataFrame | None:
     if df.empty:
         return None
     df["volume"] = df["volume"] * 100
+    # NOTE: amount is approximated as close*volume because Tencent does not
+    # expose true 成交额. Under hfq this is in *adjusted* CNY (scales with the
+    # dividend factor), so it is NOT comparable across stocks. Treat it as a
+    # per-stock relative proxy only. illiq / volume_ratio inherit this caveat.
     df["amount"] = df["close"] * df["volume"]
-    df["turnover_rate"] = np.nan
     df["pct_change"] = df["close"].pct_change() * 100
     df["code"] = code
     cols = ["date", "code", "open", "close", "high", "low",
-            "volume", "amount", "turnover_rate", "pct_change"]
+            "volume", "amount", "pct_change"]
     return df[cols].dropna(subset=["close"])
 
 
 def _get_stock_list() -> pd.DataFrame:
-    """Get A-share code + name. PE/PB/market_cap left as NaN (eastmoney blocked).
+    """Get A-share code + name.
+
+    Fundamentals (PE/PB/market cap) are NOT fetched: the only reliable free
+    source (Eastmoney) is frequently blocked, and stale fundamentals would
+    be more dangerous than absent ones. Strategies that need fundamentals
+    should source them separately and join on `code` post-hoc.
 
     Primary: akshare `stock_info_a_code_name` (SSE+SZSE+BSE official sites) with retries.
     Fallback: Sina `stock_zh_a_spot` (returns all A-share spot quotes, includes code+name).
-
-    Strategies that need fundamentals can ignore NaN; default strategy doesn't use them.
     """
     import akshare as ak
     last_err = None
@@ -267,7 +273,6 @@ def _get_stock_list() -> pd.DataFrame:
             df = pd.DataFrame({
                 "code": info["code"].astype(str).values,
                 "name": info["name"].values,
-                "pe": np.nan, "pb": np.nan, "market_cap": np.nan,
             })
             break
         except Exception as e:
@@ -283,7 +288,6 @@ def _get_stock_list() -> pd.DataFrame:
         df = pd.DataFrame({
             "code": codes.values,
             "name": spot["名称"].values,
-            "pe": np.nan, "pb": np.nan, "market_cap": np.nan,
         })
     df = df[df["code"].str.match(r"^\d{6}$")].reset_index(drop=True)
     return df
@@ -460,9 +464,11 @@ def compute_features(daily: pd.DataFrame) -> pd.DataFrame:
     daily["volume_ratio"] = daily["volume"] / grouped["volume"].transform(lambda x: x.rolling(20).mean())
     daily["amount_ratio"] = daily["amount"] / grouped["amount"].transform(lambda x: x.rolling(20).mean())
 
-    # turnover rate directly from akshare, but compute diff
-    daily["turnover_diff"] = grouped["turnover_rate"].diff()
-    daily["turnover_ma5"] = grouped["turnover_rate"].transform(lambda x: x.rolling(5).mean())
+    # NOTE: `turnover_rate`, `turnover_diff`, `turnover_ma5`, `mcap_proxy`,
+    # `mcap_rank` used to live here. They depended on turnover_rate which
+    # Tencent does not expose; with turnover_rate=NaN they were always NaN
+    # and gave the agent a false menu. Removed. Wire in a real source if you
+    # need them (eastmoney / wind / iFinD).
 
     # volume-price correlation (10d)
     daily["vp_corr_10"] = (
@@ -492,11 +498,12 @@ def compute_features(daily: pd.DataFrame) -> pd.DataFrame:
     daily["rs_5d"] = grouped["relative_strength"].transform(lambda x: x.rolling(5).mean())
     daily["rs_20d"] = grouped["relative_strength"].transform(lambda x: x.rolling(20).mean())
 
-    # --- market cap proxy (amount / turnover_rate) ---
-    daily["mcap_proxy"] = daily["amount"] / (daily["turnover_rate"] / 100 + 1e-12)
-    daily["mcap_rank"] = daily.groupby("date")["mcap_proxy"].rank(pct=True)
-
-    # --- liquidity ---
+    # --- liquidity (Amihud illiquidity, per-stock relative only) ---
+    # WARNING: under hfq, `amount` is adjusted CNY (scales with dividend
+    # factor), so illiq is NOT comparable across stocks. Use only for
+    # per-stock time-series ranking (e.g., "is THIS stock more illiquid
+    # than usual?"), not cross-section. For cross-section liquidity, source
+    # raw 成交额 separately.
     daily["illiq"] = (daily["ret_1d"].abs()) / (daily["amount"] + 1e-12) * 1e8
     daily["illiq_20d"] = grouped["illiq"].transform(lambda x: x.rolling(20).mean())
 
@@ -631,11 +638,7 @@ def full_pipeline(start: str = "20140101", limit: int | None = None):
     print("Computing features...")
     daily = compute_features(daily)
 
-    # attach stock info (PE, PB, market cap, name)
     stock_map = stock_info.set_index("code")
-    daily["pe"] = daily["code"].map(stock_map["pe"])
-    daily["pb"] = daily["code"].map(stock_map["pb"])
-    daily["market_cap"] = daily["code"].map(stock_map["market_cap"])
     daily["name"] = daily["code"].map(stock_map["name"])
 
     daily = daily.set_index(["date", "code"]).sort_index()
