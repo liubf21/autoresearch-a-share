@@ -659,8 +659,23 @@ def full_pipeline(start: str = "20140101", limit: int | None = None):
           f"{meta['start_date']} → {meta['end_date']}")
 
 
+# Longest rolling window in compute_features is 60 (ma_60, vol_60d, ret_60d).
+# Need this many trading days of pre-data so rolling stats on the first new
+# row are valid. 90 calendar days ≈ 60 trading days with safety margin for
+# holidays / suspensions.
+_INCREMENTAL_OVERLAP_DAYS = 90
+
+
 def incremental_update():
-    """Update only the last 30 days of data."""
+    """Append the latest data to features.parquet without breaking rolling stats.
+
+    The old version computed features on just the net-new days, which left
+    every long-window indicator (ma_60, vol_60d, RSI, MACD, ...) NaN on the
+    freshly-appended rows. Fix: pull the OHLCV tail of the existing cache,
+    concat with newly-fetched OHLCV (which is fetched with enough overlap),
+    re-run compute_features on the combined slice, and append only the rows
+    strictly newer than the previous last_date.
+    """
     if not FEATURES_PATH.exists():
         print("No existing data. Running full pipeline...")
         full_pipeline()
@@ -668,22 +683,58 @@ def incremental_update():
 
     existing = pd.read_parquet(FEATURES_PATH)
     last_date = existing.index.get_level_values("date").max()
-    new_start = (last_date - timedelta(days=10)).strftime("%Y%m%d")  # overlap for MA calc
+    overlap_cutoff = last_date - timedelta(days=_INCREMENTAL_OVERLAP_DAYS)
+    fetch_start = overlap_cutoff.strftime("%Y%m%d")
     end = datetime.today().strftime("%Y%m%d")
 
     stock_info = _load_stock_info()
-    new_data = fetch_all_daily(new_start, end, stock_info)
-    new_data = new_data[new_data["date"] > last_date.date()]  # net new only
-    if new_data.empty:
-        print("No new data available.")
+    new_raw = fetch_all_daily(fetch_start, end, stock_info)
+    if new_raw.empty:
+        print("No data returned from fetch.")
+        return
+    new_raw["date"] = pd.to_datetime(new_raw["date"])
+
+    truly_new_mask = new_raw["date"] > last_date
+    if not truly_new_mask.any():
+        print(f"No new data after {last_date.date()}.")
         return
 
-    new_data = compute_features(new_data)
-    combined = pd.concat([existing.reset_index(), new_data], ignore_index=True)
-    combined = combined.drop_duplicates(subset=["date", "code"], keep="last")
-    combined = combined.set_index(["date", "code"]).sort_index()
+    # Pull the raw OHLCV columns from existing for the overlap window so the
+    # rolling computation has continuous history. `amount` and `pct_change`
+    # are derivable from OHLCV but we already stored them — cheaper to reuse.
+    raw_cols = ["open", "close", "high", "low", "volume", "amount", "pct_change"]
+    have_cols = [c for c in raw_cols if c in existing.columns]
+    overlap_mask = existing.index.get_level_values("date") >= overlap_cutoff
+    overlap_tail = existing.loc[overlap_mask, have_cols].reset_index()
+
+    # Combine overlap tail with freshly-fetched. Prefer fresh values where
+    # both exist (handles vendor corrections to recent days).
+    combined_raw = pd.concat([overlap_tail, new_raw[["date", "code"] + have_cols]],
+                             ignore_index=True)
+    combined_raw = combined_raw.drop_duplicates(
+        subset=["date", "code"], keep="last"
+    ).sort_values(["code", "date"]).reset_index(drop=True)
+
+    print(f"Recomputing features on {_INCREMENTAL_OVERLAP_DAYS}d overlap "
+          f"+ {truly_new_mask.sum()} new raw rows...")
+    recomputed = compute_features(combined_raw)
+    stock_map = stock_info.set_index("code")
+    recomputed["name"] = recomputed["code"].map(stock_map["name"])
+
+    # Keep only rows strictly newer than the existing cache; these now have
+    # valid rolling features because compute_features saw the full window.
+    new_rows = recomputed[recomputed["date"] > last_date].copy()
+    if new_rows.empty:
+        print("Feature recomputation yielded no new rows (unexpected).")
+        return
+    new_rows = new_rows.set_index(["date", "code"]).sort_index()
+    new_rows = new_rows.reindex(columns=existing.columns)
+
+    combined = pd.concat([existing, new_rows]).sort_index()
     combined.to_parquet(FEATURES_PATH, compression="zstd", index=True)
-    print(f"Updated: {len(new_data)} new rows appended.")
+    new_last = new_rows.index.get_level_values("date").max().date()
+    print(f"Updated: {len(new_rows):,} new rows appended "
+          f"({last_date.date()} → {new_last}).")
 
 
 def load_features() -> pd.DataFrame:
