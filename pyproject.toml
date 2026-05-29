@@ -1,0 +1,16 @@
+[project]
+name = "autoresearch-a-share"
+version = "0.1.0"
+description = "Autonomous A-share quantitative strategy research — AI agent discovers trading strategies overnight"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "akshare>=1.15.0",
+    "pandas>=2.0.0",
+    "numpy>=1.24.0",
+    "pyarrow>=14.0.0",
+    "scipy>=1.10.0",
+]
+
+[tool.uv]
+dev-dependencies = []

@@ -1,0 +1,11 @@
+data/
+__pycache__/
+*.pyc
+.env
+.venv/
+uv.lock
+
+# results/ holds generated artifacts; only the hand-written log is tracked.
+results/*
+!results/research_log.md
+!results/.gitkeep
