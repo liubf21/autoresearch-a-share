@@ -25,6 +25,7 @@ Constraints: annual turnover < 500%, max daily loss < 5%
 
 | Category | Fields |
 |----------|--------|
+| Raw OHLCV | open, close, high, low, volume, amount, pct_change |
 | Returns | ret_1d, ret_5d, ret_10d, ret_20d, ret_60d |
 | Volatility | vol_20d, vol_60d |
 | Moving Averages | ma_5, ma_10, ma_20, ma_60, ma_5_dev, ma_10_dev, ma_20_dev, ma_60_dev |
@@ -35,11 +36,23 @@ Constraints: annual turnover < 500%, max daily loss < 5%
 | ATR | atr_14, atr_pct |
 | KDJ | k, d, j |
 | OBV | obv, obv_ma, obv_signal |
-| Volume | volume_ratio, amount_ratio, turnover_rate, turnover_diff, turnover_ma5 |
+| Volume | volume_ratio, amount_ratio |
 | Price Path | vp_corr_10, high_low_spread, gap, intraday_mom |
 | Momentum | consec_up, consec_down, relative_strength, rs_5d, rs_20d |
-| Size/Liquidity | mcap_proxy, mcap_rank, illiq, illiq_20d |
-| Fundamentals | pe, pb, market_cap |
+| Liquidity | illiq, illiq_20d |
+| Identity | name |
+
+### Caveats you must respect
+
+- **`amount` and `illiq` are under hfq adjustment** — they scale with the
+  cumulative dividend factor and are **not comparable across stocks**.
+  Use only as per-stock time-series ranks (e.g. "is THIS stock more
+  illiquid than usual?"). For cross-section liquidity scoring, source
+  raw 成交额 separately.
+- **No fundamentals available** — `pe`, `pb`, `market_cap`, `turnover_rate`
+  and anything derived from them are absent from this dataset. The Tencent
+  endpoint does not expose them. If your strategy needs fundamentals,
+  declare it in your hypothesis and source them from an external feed.
 
 ## Train / Validation / Test Discipline
 
